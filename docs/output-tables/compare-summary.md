@@ -34,8 +34,9 @@ Every `category` below is one **row** in the file, in this order:
 **Notes**
 - Classification is computed from each side's **representative (best)
   alignment** using `target_name`, `strand`, `cs`, `query_start`/`query_end`,
-  `target_start`/`target_end` and `query_junctions` — the same columns from the
-  [compare table](compare.md).
+  `target_start`/`target_end` — the same columns from the
+  [compare table](compare.md) — plus `n_query_junctions_only_A/B` for
+  `query_junctions_identical` (both `0`).
 - Reference-space classification is strict and literal: no
   reverse-complement accommodation, so a real strand difference always
   counts as a different position. The four `ref_*` rows compare positions on

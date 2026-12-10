@@ -270,13 +270,13 @@ maligno toolkit paf2tables -i <in.paf[.gz]|-> [--alninfo <alninfo.tsv[.gz]>] [-r
 Turns a PAF into maligno's tables, writing either or both in a single pass.
 At least one output must be given.
 
-- **`--alninfo`** writes one row per PAF record (36 columns; see
+- **`--alninfo`** writes one row per PAF record (35 columns; see
   [alninfo.md](output-tables/alninfo.md)). Each record's `cs` tag is walked to
   count matches, substitutions, insertions, deletions and splice junctions;
   soft-clip lengths, junction coordinates and identity/coverage are derived
   from it. Unmapped records (`target_name == "*"`) get a row with zeroed
   statistics.
-- **`--readinfo`** writes one row per read (37 columns; see
+- **`--readinfo`** writes one row per read (36 columns; see
   [readinfo.md](output-tables/readinfo.md)): the read's
   [representative alignment](#representative-alignment) plus per-read
   aggregates.
@@ -547,8 +547,8 @@ intron_strand)`, 0-based half-open:
   `--outSAMstrandField intronMotif`), or every junction is `*`.
 
 **How junctions are found.** Each side's junctions are rebuilt from its
-representative alignment's `cs` tag (they equal the table's
-`genomic_junctions` columns). The same walk gives each intron's **splice-site
+representative alignment's `cs` tag (`target_start` plus each `~` op's
+reference offset). The same walk gives each intron's **splice-site
 motif**: the two letters at each end of the intron (`~gt…ag` in `cs`),
 written donor-acceptor in the junction's orientation, so a canonical intron
 is `gt-ag` on either strand. Aligners that don't report the bases give
@@ -593,8 +593,7 @@ used by `compare` and `toolkit paf2tables --readinfo`.
     `tp_tag_A` / `tp_tag_B` in the comparison table).
 - **Every per-alignment value comes from the representative alone:**
   `target_name`, `strand`, `query_transcript_strand`, `genomic_intron_strand`, `mapq`, `as_score`, `ms_score`, `aln_identity`,
-  `query_aln_cov`, `query_aln_len`, `cs`, `query_junctions`,
-  `genomic_junctions`, the event counts, and the spans `query_start` /
+  `query_aln_cov`, `query_aln_len`, `cs`, `query_junctions`, the event counts, and the spans `query_start` /
   `query_end` and `target_start` / `target_end`. So every per-side value in
   the comparison table, and every A-vs-B difference, describes the same two
   alignments. Spans are 0-based half-open (as in PAF and BED). Together with
@@ -675,8 +674,8 @@ each use reads one column directly.
 
 Each read in the comparison table is classified from the two sides'
 representative alignments, using `target_name`, `strand`, `cs`,
-`query_start` / `query_end`, `target_start` / `target_end` and
-`query_junctions`. These classes feed the summary statistics and
+`query_start` / `query_end` and `target_start` / `target_end`, plus the
+junction-set counts `n_query_junctions_only_A/B`. These classes feed the summary statistics and
 `toolkit find-aln-diff`'s modes. The summary rows are listed in
 [compare-summary.md](output-tables/compare-summary.md).
 
@@ -724,8 +723,9 @@ aligned to different references (another assembly, or a reverse-complemented
 one) every read is a different position.
 
 **Junction-set identity.** This is a looser test, for reads mapped in both
-sets: the deduplicated `query_junctions` sets match → `query_junctions_identical`
-(otherwise `query_junctions_not_identical`). Mismatches, indels and soft-clips
+sets: the deduplicated query-space junction sets match (no junction only in A
+or only in B: `n_query_junctions_only_A` and `_B` are both `0`) →
+`query_junctions_identical` (otherwise `query_junctions_not_identical`). Mismatches, indels and soft-clips
 are ignored. Genomic junction sets are not part of the classification; they
 are compared by [`toolkit genomic-junction-compare`](#toolkit-genomic-junction-compare).
 
@@ -749,21 +749,33 @@ the comparison doesn't depend on the reference. See
 `n_query_junctions_shared + n_query_junctions_only_A` equals A's number of
 distinct junctions, and likewise for B.
 
-Junctions in **genomic** (reference) coordinates are kept per side in
-`genomic_junctions_A` / `genomic_junctions_B`; comparing them between A and B
-is done by [`toolkit genomic-junction-compare`](#toolkit-genomic-junction-compare).
+The comparison table does not carry each side's full junction list. The
+query-space list is the `query_junctions` column of alninfo and readinfo, and
+the reference-space lists are in `toolkit genomic-junction-compare`'s per-read
+table (`genomic_junctions_A/B`); comparing junctions between A and B in
+reference space is done by
+[`toolkit genomic-junction-compare`](#toolkit-genomic-junction-compare).
 
-**Format.** Junction lists are written as Python tuples-of-tuples with
-0-based half-open coordinates, e.g. `((1200, 1201), (3400, 3401))`, and parse
-with `ast.literal_eval`. An empty set is `()`. `genomic_junctions` tuples are
-`(start, end)` on the reference; the chromosome is in the row's `target_name`.
+**Rebuilding junctions from `cs`.** Walk the `cs` tag, tracking the query
+offset `q` (`:N` and `*xy` advance it by N and 1, `+seq` by the inserted
+length) and the reference offset `r` (`:N`, `*xy`, `-seq` advance it; `~xxNyy`
+advances it by N). Each `~` op is one junction:
+- reference: `(target_start + r, target_start + r + N)`, 0-based half-open, on
+  `target_name`;
+- query: `query_start + q` on a `+` alignment, `query_end − q` on a `-`
+  alignment; `query_junctions` lists these sorted ascending.
+
+**Format.** In TSV, junction lists are Python tuples, e.g. `(108, 359)` for
+query positions and `((1200, 1300), (3400, 3500))` for reference pairs; parse
+them with `ast.literal_eval`. An empty set is `()`. In the comparison table's
+Parquet, `query_junctions_only_A/B` are `list<int64>`.
 
 ---
 
 ## TSV and Parquet
 
 The comparison table can be written as Parquet (`compare`'s default), gzipped
-TSV, or both, with the same 93 columns, names and order (`pd.read_parquet` is
+TSV, or both, with the same 89 columns, names and order (`pd.read_parquet` is
 a drop-in for `pd.read_csv`). Parquet is much faster to read when you only need
 a few columns. `toolkit compare-summary` and
 `toolkit genomic-junction-compare` read either form;
@@ -842,7 +854,7 @@ tsvwhere "$CMP" n_query_junctions_not_shared pos \
                 {print $h["query_name"]"\t"$h["n_intron_events_A"]"\t"$h["n_intron_events_B"]"\t"$h["query_junctions_only_A"]"\t"$h["query_junctions_only_B"]}' \
   | column -t -s $'\t' | less -S
 
-# Check the comparison table's column count (93; alninfo has 36, readinfo 37)
+# Check the comparison table's column count (89; alninfo has 35, readinfo 36)
 gzip -dc < "$CMP" | awk -F'\t' '{print NF}' | sort | uniq -c
 ```
 

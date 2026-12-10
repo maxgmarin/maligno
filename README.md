@@ -171,10 +171,10 @@ A `compare` run can write the following files in the user defined output directo
 
 | File | Cols | Contents |
 |------|------|----------|
-| `{prefix}.{label}.alninfo.tsv.gz` | 36 | **per-alignment** table: one row per PAF alignment (every alignment, per set); opt-in via `--emit-alninfo` |
-| `{prefix}.{label}.readinfo.tsv.gz` | 37 | **per-read** table: the chosen best alignment for each read (per set); opt-in via `--emit-readinfo` |
-| `{prefix}.compare.parquet` | 93 | the **comparison** table (unless `--format tsv`) |
-| `{prefix}.compare.tsv.gz` | 93 | the same table as gzipped TSV (only with `--format tsv` or `both`) |
+| `{prefix}.{label}.alninfo.tsv.gz` | 35 | **per-alignment** table: one row per PAF alignment (every alignment, per set); opt-in via `--emit-alninfo` |
+| `{prefix}.{label}.readinfo.tsv.gz` | 36 | **per-read** table: the chosen best alignment for each read (per set); opt-in via `--emit-readinfo` |
+| `{prefix}.compare.parquet` | 89 | the **comparison** table (unless `--format tsv`) |
+| `{prefix}.compare.tsv.gz` | 89 | the same table as gzipped TSV (only with `--format tsv` or `both`) |
 | `{prefix}.compare.summary.tsv` | 2 | **aggregate summary statistics** |
 
 Column-by-column definitions of the comparison table are in

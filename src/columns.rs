@@ -22,6 +22,9 @@ pub(crate) enum ColType {
     I64,
     F64,
     Bool,
+    /// A list of integers: `list<int64>` in Parquet, a Python tuple string
+    /// (`(5, 6)`, `(5,)`, `()`) in TSV.
+    I64List,
 }
 
 /// One output column: its header name and value type.
@@ -35,7 +38,7 @@ const fn col(name: &'static str, ty: ColType) -> Col {
     Col { name, ty }
 }
 
-use ColType::{Bool, Str, F64, I64, U64};
+use ColType::{Bool, I64List, Str, F64, I64, U64};
 
 // ── Side suffixes ────────────────────────────────────────────────────────────
 
@@ -115,7 +118,7 @@ pub(crate) const N_ALNS_SECONDARY: Col = col("n_alns_secondary", U64);
 /// The alninfo table, in output order: the 12 PAF fields in PAF order, then the
 /// rest in the order of [`COMPARE_SIDE_COLS`]. `AlnInfo::write_row` emits its
 /// fields in this order (pinned by a test in `record.rs`).
-pub(crate) const ALNINFO_COLS: [Col; 36] = [
+pub(crate) const ALNINFO_COLS: [Col; 35] = [
     // The 12 PAF fields.
     QUERY_NAME,
     QUERY_LEN,
@@ -157,14 +160,13 @@ pub(crate) const ALNINFO_COLS: [Col; 36] = [
     N_INTRON_EVENTS,
     N_INTRON_BASES,
     QUERY_JUNCTIONS,
-    GENOMIC_JUNCTIONS,
 ];
 
-/// The readinfo table, in output order: the two join keys, then exactly
-/// [`COMPARE_SIDE_COLS`] (pinned by a test below).
+/// The readinfo table, in output order: the two join keys, then
+/// [`COMPARE_SIDE_COLS`], then `query_junctions` (pinned by a test below).
 /// `collapse_group` builds its fields in this order (pinned by a test in
 /// `readinfo.rs`).
-pub(crate) const READINFO_COLS: [Col; 37] = [
+pub(crate) const READINFO_COLS: [Col; 36] = [
     QUERY_NAME,
     QUERY_LEN,
     // Locus & span.
@@ -207,7 +209,6 @@ pub(crate) const READINFO_COLS: [Col; 37] = [
     N_INTRON_EVENTS,
     N_INTRON_BASES,
     QUERY_JUNCTIONS,
-    GENOMIC_JUNCTIONS,
 ];
 
 // ── Comparison table ─────────────────────────────────────────────────────────
@@ -224,9 +225,14 @@ pub(crate) const COMPARE_KEY_COLS: [Col; 4] = [QUERY_NAME, QUERY_LEN, LABEL_A, L
 /// Grouped by topic (locus, alignment selection, identity/coverage, `cs` and
 /// strands, cs-derived event counts, introns and junctions) so the comparison
 /// table is readable via `head -1 | tr '\t' '\n' | nl`. readinfo is the two
-/// join keys followed by exactly these columns, and alninfo follows this order
+/// join keys, these columns, then `query_junctions`; alninfo follows this order
 /// after its 12 PAF fields.
-pub(crate) const COMPARE_SIDE_COLS: [Col; 35] = [
+///
+/// The per-side junction list (`query_junctions`) is not in this block: the
+/// comparison table keeps only the junctions that differ
+/// (`query_junctions_only_A/B`). The full lists are in readinfo, and can be
+/// rebuilt from `cs`.
+pub(crate) const COMPARE_SIDE_COLS: [Col; 33] = [
     // Locus & span.
     TARGET_NAME,
     STRAND,
@@ -263,11 +269,9 @@ pub(crate) const COMPARE_SIDE_COLS: [Col; 35] = [
     N_SOFTCLIP_EVENTS,
     N_SOFTCLIP_BASES_START,
     N_SOFTCLIP_BASES_END,
-    // Introns & junctions.
+    // Introns.
     N_INTRON_EVENTS,
     N_INTRON_BASES,
-    QUERY_JUNCTIONS,
-    GENOMIC_JUNCTIONS,
 ];
 
 pub(crate) const STRAND_MATCH: Col = col("strand_match", Bool);
@@ -287,8 +291,8 @@ pub(crate) const N_QUERY_JUNCTIONS_SHARED: Col = col("n_query_junctions_shared",
 pub(crate) const N_QUERY_JUNCTIONS_NOT_SHARED: Col = col("n_query_junctions_not_shared", U64);
 pub(crate) const N_QUERY_JUNCTIONS_ONLY_A: Col = col("n_query_junctions_only_A", U64);
 pub(crate) const N_QUERY_JUNCTIONS_ONLY_B: Col = col("n_query_junctions_only_B", U64);
-pub(crate) const QUERY_JUNCTIONS_ONLY_A: Col = col("query_junctions_only_A", Str);
-pub(crate) const QUERY_JUNCTIONS_ONLY_B: Col = col("query_junctions_only_B", Str);
+pub(crate) const QUERY_JUNCTIONS_ONLY_A: Col = col("query_junctions_only_A", I64List);
+pub(crate) const QUERY_JUNCTIONS_ONLY_B: Col = col("query_junctions_only_B", I64List);
 
 /// The A-vs-B comparison columns, emitted after both per-side blocks. Grouped to
 /// mirror [`COMPARE_SIDE_COLS`]: orientation/identity, score, event diffs,
@@ -342,7 +346,7 @@ pub(crate) fn compare_header() -> Vec<String> {
 /// The per-side columns the read classifier (`compare_summary::classify`) and
 /// `find-aln-diff`'s interval builder read. `toolkit compare-summary` and
 /// `find-aln-diff` resolve exactly these, per side, from a comparison table.
-pub(crate) const CLASSIFY_SIDE_COLS: [Col; 8] = [
+pub(crate) const CLASSIFY_SIDE_COLS: [Col; 7] = [
     TARGET_NAME,
     STRAND,
     CS,
@@ -350,8 +354,12 @@ pub(crate) const CLASSIFY_SIDE_COLS: [Col; 8] = [
     QUERY_END,
     TARGET_START,
     TARGET_END,
-    QUERY_JUNCTIONS,
 ];
+
+/// The unsided comparison columns `toolkit compare-summary` and `find-aln-diff`
+/// read next to [`CLASSIFY_SIDE_COLS`]: the junction-set counts that decide
+/// `query_junctions_identical`.
+pub(crate) const CLASSIFY_DIFF_COLS: [Col; 2] = [N_QUERY_JUNCTIONS_ONLY_A, N_QUERY_JUNCTIONS_ONLY_B];
 
 // ── toolkit genomic-junction-compare ─────────────────────────────────────────
 //
@@ -583,9 +591,11 @@ mod tests {
     }
 
     #[test]
-    fn readinfo_is_the_join_keys_then_the_compare_side_block() {
+    fn readinfo_is_the_join_keys_then_the_compare_side_block_then_query_junctions() {
         assert_eq!(READINFO_COLS[..2], [QUERY_NAME, QUERY_LEN]);
-        assert_eq!(READINFO_COLS[2..], COMPARE_SIDE_COLS);
+        let n = 2 + COMPARE_SIDE_COLS.len();
+        assert_eq!(READINFO_COLS[2..n], COMPARE_SIDE_COLS);
+        assert_eq!(READINFO_COLS[n..], [QUERY_JUNCTIONS]);
     }
 
     #[test]
@@ -615,7 +625,7 @@ mod tests {
     fn compare_header_is_keys_then_a_then_b_then_diff() {
         let h = compare_header();
         assert_eq!(h.len(), N_COMPARE_COLS);
-        assert_eq!(h.len(), 93);
+        assert_eq!(h.len(), 89);
         assert_eq!(h[4], sided(TARGET_NAME, SIDE_A));
         assert_eq!(h[4 + COMPARE_SIDE_COLS.len()], sided(TARGET_NAME, SIDE_B));
     }

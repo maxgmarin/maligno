@@ -138,11 +138,11 @@ pub struct CompareArgs {
     #[arg(long = "presorted", conflicts_with_all = ["allow_id_mismatch", "keep_sorted_paf"])]
     presorted: bool,
 
-    /// Write the per-set alninfo (36-col) tables (off by default).
+    /// Write the per-set alninfo (35-col) tables (off by default).
     #[arg(long = "emit-alninfo")]
     emit_alninfo: bool,
 
-    /// Write the per-set readinfo (37-col) tables (off by default).
+    /// Write the per-set readinfo (36-col) tables (off by default).
     #[arg(long = "emit-readinfo")]
     emit_readinfo: bool,
 
@@ -611,18 +611,22 @@ pub(crate) fn run_merge<SA: ReadSource, SB: ReadSource>(
                     let map_b: HashMap<&str, &str> =
                         cols_b.iter().map(String::as_str).zip(rb.line.split('\t')).collect();
 
-                    // One pair of accessor closures, shared by the summary classifier
-                    // and the row emitter (closures are Copy — they capture &map_*).
+                    // One pair of accessor closures, shared by the row emitter and
+                    // the summary classifier (closures are Copy — they capture &map_*).
                     let get_a = |c: &str| *map_a.get(c).unwrap_or(&"");
                     let get_b = |c: &str| *map_b.get(c).unwrap_or(&"");
-                    let base = classify(&get_a, &get_b);
-                    summary.observe(&base);
 
                     // One construction, both writers — so the TSV and the Parquet
                     // can never disagree about a row.
                     let row = ComparisonRow::build(
                         &ra.name, ra.len, label_a, label_b, get_a, get_b,
                     );
+                    // Junction-set identity comes from the row's own junction
+                    // comparison, so the summary and the table always agree.
+                    let junctions_identical =
+                        row.diff.n_junctions_only_a == 0 && row.diff.n_junctions_only_b == 0;
+                    let base = classify(&get_a, &get_b, junctions_identical);
+                    summary.observe(&base);
                     row.write_tsv_row(out)?;
                     if let Some(pq) = parquet.as_deref_mut() {
                         pq.append(&row)?;

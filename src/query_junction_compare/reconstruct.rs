@@ -1,8 +1,7 @@
 //! Per-read, per-side splice-junction reconstruction and cross-matching.
 //!
 //! See the parent module's doc comment for why this re-derives junctions
-//! from each side's `cs` tag instead of trusting the comparison table's own
-//! `query_junctions`/`genomic_junctions` columns.
+//! from each side's `cs` tag.
 
 use std::collections::HashSet;
 use std::io::Write;

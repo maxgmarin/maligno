@@ -8,15 +8,14 @@
 //! and `-` are different junctions; an unknown strand (`*`) matches only `*`.
 //!
 //! Each side's junctions are rebuilt from its representative alignment's `cs`
-//! tag (`target_start` + the `cs` walk, the same arithmetic that produces the
-//! table's `genomic_junctions` columns), which also yields each intron's
+//! tag (`target_start` + the `cs` walk), which also yields each intron's
 //! splice-site motif letters. `nn` letters (STAR, or `cs` rebuilt from MD) are
 //! kept as `nn-nn`.
 //!
 //! Outputs (to `--outdir`, `--prefix`-named):
 //!   1. `{prefix}.genomic_junction_compare.per_read.tsv.gz` — one row per read
 //!      with at least one genomic junction on either side. Junction lists hold
-//!      `(start, end)` pairs, like the `genomic_junctions` columns; each side's
+//!      `(start, end)` pairs (`genomic_junctions_A/B`); each side's
 //!      contig and strand are in `target_name_*` / `genomic_intron_strand_*`.
 //!   2. `{prefix}.genomic_junction_compare.per_junction.tsv.gz` — one row per
 //!      distinct junction, with read counts and motifs per side.

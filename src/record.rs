@@ -59,11 +59,6 @@ pub struct AlnInfo {
     pub seqid:                f64,
     pub query_aln_len:        u64,
     pub query_aln_cov:        f64,
-    /// Splice junctions in absolute reference coordinates (0-based half-open).
-    /// Each tuple is (chrom, intron_start, intron_end), ref-ascending. Empty for unaligned rows.
-    /// `chrom` is embedded per tuple so cross-chromosome set comparisons are automatically
-    /// disjoint (junctions on different contigs never collide).
-    pub genomic_junctions:    Vec<(String, u64, u64)>,
     /// PAF `tp:A` tag (alignment type: 'P' primary, 'S' secondary, 'I' / 'i'
     /// inversion of the primary / of a secondary). '*' when absent or unmapped.
     pub tp_tag:               char,
@@ -125,16 +120,6 @@ impl AlnInfo {
             v
         };
 
-        // ── Genomic junctions ─────────────────────────────────────────────
-        // Convert ref-relative (start, end) from the cs walk to absolute reference
-        // coords by adding target_start. Embed target_name as the chrom in each tuple
-        // so set-based comparisons across chromosomes don't accidentally match.
-        let genomic_junctions: Vec<(String, u64, u64)> = cs_stats
-            .raw_genomic_junctions
-            .iter()
-            .map(|&(s, e)| (rec.target_name.to_owned(), rec.target_start + s, rec.target_start + e))
-            .collect();
-
         // ── Derived scalars ───────────────────────────────────────────────
         let seqid = if rec.aln_block_len > 0 {
             rec.num_residue_matches as f64 / rec.aln_block_len as f64
@@ -183,7 +168,6 @@ impl AlnInfo {
             seqid,
             query_aln_len,
             query_aln_cov,
-            genomic_junctions,
             tp_tag:              rec.tp_tag,
         }
     }
@@ -222,9 +206,6 @@ impl AlnInfo {
 
         // query_junctions: Python's str(tuple) format
         write_junction_tuple(w, &self.junctions)?;
-        write!(w, "\t")?;
-        // genomic_junctions: (start, end) pairs; chrom omitted (see write_genomic_junction_tuple)
-        write_genomic_junction_tuple(w, &self.genomic_junctions)?;
         writeln!(w)
     }
 }
@@ -278,44 +259,6 @@ fn write_junction_tuple<W: Write>(w: &mut W, junctions: &[i64]) -> std::io::Resu
             for (i, j) in junctions.iter().enumerate() {
                 if i > 0 { write!(w, ", ")?; }
                 write!(w, "{j}")?;
-            }
-            write!(w, ")")
-        }
-    }
-}
-
-/// Write genomic junctions in Python's `str(tuple of tuples)` format.
-///
-/// The chrom is **omitted on serialization**: it is in the sibling
-/// `target_name` column (alninfo, readinfo). The in-memory `AlnInfo` keeps the
-/// chrom (used by set comparisons for cross-chrom safety).
-///
-/// Coordinates are 0-based half-open.
-///
-/// | len | example                          |
-/// |-----|----------------------------------|
-/// | 0   | `()`                             |
-/// | 1   | `((100, 250),)`                  |
-/// | 2+  | `((100, 250), (400, 800))`       |
-fn write_genomic_junction_tuple<W: Write>(
-    w: &mut W,
-    juncs: &[(String, u64, u64)],
-) -> std::io::Result<()> {
-    match juncs.len() {
-        0 => write!(w, "()"),
-        1 => {
-            // Outer 1-tuple wrapping the inner (start, end) 2-tuple.
-            // Without the trailing comma, Python parses this as just the inner 2-tuple.
-            let (_chrom, s, e) = &juncs[0];
-            write!(w, "(({s}, {e}),)")
-        }
-        _ => {
-            write!(w, "(")?;
-            for (i, (_chrom, s, e)) in juncs.iter().enumerate() {
-                if i > 0 {
-                    write!(w, ", ")?;
-                }
-                write!(w, "({s}, {e})")?;
             }
             write!(w, ")")
         }
@@ -449,9 +392,9 @@ mod tests {
             n_softclipped_bases_end: 22, n_softclipped_events: 2,
             junctions: vec![5, 6],
             seqid: 0.5, query_aln_len: 97, query_aln_cov: 0.25,
-            genomic_junctions: vec![("chr9".into(), 300, 400)], tp_tag: 'S',
+            tp_tag: 'S',
         };
-        let expected: [(Col, &str); 36] = [
+        let expected: [(Col, &str); 35] = [
             (QUERY_NAME, "read7"), (QUERY_LEN, "101"), (QUERY_START, "2"), (QUERY_END, "99"),
             (STRAND, "-"), (TARGET_NAME, "chr9"), (TARGET_LEN, "5000"),
             (TARGET_START, "200"), (TARGET_END, "1300"), (N_RESIDUE_MATCHES, "90"),
@@ -463,7 +406,7 @@ mod tests {
             (N_DELETION_EVENTS, "17"), (N_DELETION_BASES, "18"),
             (N_SOFTCLIP_EVENTS, "2"), (N_SOFTCLIP_BASES_START, "21"), (N_SOFTCLIP_BASES_END, "22"),
             (N_INTRON_EVENTS, "19"), (N_INTRON_BASES, "20"),
-            (QUERY_JUNCTIONS, "(5, 6)"), (GENOMIC_JUNCTIONS, "((300, 400),)"),
+            (QUERY_JUNCTIONS, "(5, 6)"),
         ];
         let mut buf = Vec::new();
         a.write_row(&mut buf).unwrap();

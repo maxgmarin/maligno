@@ -9,8 +9,7 @@ table on `query_name`.
 
 A genomic junction is `(target_name, intron_start, intron_end, intron_strand)`.
 Each side's junctions are rebuilt from its representative alignment's `cs`
-tag, so their coordinates equal that side's `genomic_junctions` column in the
-[comparison table](compare.md), and the lists use the same `(start, end)`
+tag (`target_start` plus each `~` op's reference offset), as `(start, end)`
 pairs (0-based half-open). The contig and strand, shared by all of one side's
 junctions, are in `target_name_*` and `genomic_intron_strand_*`.
 

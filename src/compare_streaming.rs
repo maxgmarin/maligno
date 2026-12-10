@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 
 use crate::compare::{run_merge, ReadSource, SourceRead};
 use crate::compare_summary::CompareSummary;
-use crate::columns::{COMPARE_SIDE_COLS, QUERY_LEN, QUERY_NAME};
+use crate::columns::{COMPARE_SIDE_COLS, QUERY_JUNCTIONS, QUERY_LEN, QUERY_NAME};
 use crate::comparison_row::write_compare_header;
 use crate::io_utils::{open_input, open_output};
 use crate::parquet_out::{is_parquet_path, ComparisonParquetWriter};
@@ -171,7 +171,9 @@ impl TsvReadSource {
         };
         let idx_name = require(QUERY_NAME.name)?;
         let idx_len = require(QUERY_LEN.name)?;
-        for col in COMPARE_SIDE_COLS {
+        // The per-side output columns, plus query_junctions, which the
+        // junction-set comparison reads.
+        for col in COMPARE_SIDE_COLS.iter().chain([&QUERY_JUNCTIONS]) {
             require(col.name)?;
         }
         Ok(TsvReadSource { reader, idx_name, idx_len })

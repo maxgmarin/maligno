@@ -6,8 +6,8 @@
 //!
 //! Why it exists: the comparison table is written once and re-read many times —
 //! by the notebooks and by the `toolkit` follow-up commands. Parquet stores each
-//! column separately, so a reader touching a few of the 93 columns never pays
-//! for the rest. The cost being avoided is **splitting every row into 93
+//! column separately, so a reader touching a few of the 89 columns never pays
+//! for the rest. The cost being avoided is **splitting every row into 89
 //! fields**, not decompression, which is cheap.
 //!
 //! Reading a few columns from Parquet is several times faster than from the
@@ -21,7 +21,7 @@
 //! the same lists that drive the TSV header, so the two cannot drift. This module
 //! adds only the nullability rules and the Arrow type for each `ColType`.
 //!
-//! Layout is **flat** — 93 top-level columns named exactly as the TSV header —
+//! Layout is **flat** — 89 top-level columns named exactly as the TSV header —
 //! rather than nested `aln_a`/`aln_b`/`diff` structs, because the consumers are
 //! pandas/polars/DuckDB, where `read_parquet` should be a drop-in for `read_csv`.
 
@@ -30,9 +30,9 @@ use std::io::Write;
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
-use arrow_array::builder::{BooleanBuilder, Float64Builder, Int64Builder, StringBuilder};
+use arrow_array::builder::{BooleanBuilder, Float64Builder, Int64Builder, ListBuilder, StringBuilder};
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray,
+    Array, ArrayRef, BooleanArray, Float64Array, Int64Array, ListArray, RecordBatch, StringArray,
     UInt64Array,
 };
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
@@ -45,10 +45,11 @@ use parquet::file::properties::{WriterProperties, DEFAULT_MAX_ROW_GROUP_ROW_COUN
 use crate::columns::{ColType, COMPARE_DIFF_COLS, COMPARE_KEY_COLS, COMPARE_SIDE_COLS, SIDES, sided};
 use crate::comparison_row::{ComparisonRow, DiffValue};
 use crate::io_utils::fmt_float;
+use crate::junction::{format_junction_tuple, parse_junction_str};
 
 /// Bumped when the Parquet column set, types or null semantics change. Recorded in
 /// the file footer so a reader can detect a schema it does not understand.
-const SCHEMA_VERSION: &str = "7";
+const SCHEMA_VERSION: &str = "8";
 
 /// Rows per row group in the written file: parquet-rs's own default
 /// (1,048,576), set explicitly through
@@ -78,6 +79,8 @@ impl ColType {
             ColType::I64 => DataType::Int64,
             ColType::F64 => DataType::Float64,
             ColType::Bool => DataType::Boolean,
+            // The list's item field is what `ListBuilder` produces by default.
+            ColType::I64List => DataType::List(Arc::new(Field::new_list_field(DataType::Int64, true))),
         }
     }
 }
@@ -99,7 +102,7 @@ fn column_types() -> Vec<ColType> {
     types
 }
 
-/// Build the flat 93-column schema, deriving names, order and types from
+/// Build the flat 89-column schema, deriving names, order and types from
 /// `columns.rs`.
 ///
 /// **Nullability** encodes what a null *means*: "undefined", nothing else.
@@ -142,6 +145,7 @@ enum ColBuilder {
     I64(Int64Builder),
     F64(Float64Builder),
     Bool(BooleanBuilder),
+    I64List(ListBuilder<Int64Builder>),
 }
 
 impl ColBuilder {
@@ -152,6 +156,7 @@ impl ColBuilder {
             ColType::I64 => ColBuilder::I64(Int64Builder::new()),
             ColType::F64 => ColBuilder::F64(Float64Builder::new()),
             ColType::Bool => ColBuilder::Bool(BooleanBuilder::new()),
+            ColType::I64List => ColBuilder::I64List(ListBuilder::new(Int64Builder::new())),
         }
     }
 
@@ -177,6 +182,11 @@ impl ColBuilder {
                 b.append_option(s.parse::<f64>().ok().filter(|v| !v.is_nan()))
             }
             ColBuilder::Bool(b) => b.append_option(s.parse::<bool>().ok()),
+            // No per-side column is a list today; a tuple string would parse here.
+            ColBuilder::I64List(b) => {
+                b.values().append_slice(&parse_junction_str(s));
+                b.append(true);
+            }
         }
         Ok(())
     }
@@ -191,7 +201,10 @@ impl ColBuilder {
             (ColBuilder::F64(b), DiffValue::F64(x)) => {
                 b.append_option(if x.is_nan() { None } else { Some(x) })
             }
-            (ColBuilder::Str(b), DiffValue::Str(x)) => b.append_value(x),
+            (ColBuilder::I64List(b), DiffValue::I64List(xs)) => {
+                b.values().append_slice(xs);
+                b.append(true);
+            }
             (_, v) => anyhow::bail!(
                 "comparison column type does not match the value produced for it ({v:?}) \
                  — COMPARE_DIFF_COLS and AlignmentDiff::values() disagree"
@@ -207,6 +220,7 @@ impl ColBuilder {
             ColBuilder::I64(b) => Arc::new(b.finish()),
             ColBuilder::F64(b) => Arc::new(b.finish()),
             ColBuilder::Bool(b) => Arc::new(b.finish()),
+            ColBuilder::I64List(b) => Arc::new(b.finish()),
         }
     }
 }
@@ -369,6 +383,12 @@ pub(crate) fn arrow_cell_to_string(a: &dyn Array, row: usize) -> String {
         DataType::Int64 => a.as_any().downcast_ref::<Int64Array>().unwrap().value(row).to_string(),
         DataType::Float64 => fmt_float(a.as_any().downcast_ref::<Float64Array>().unwrap().value(row)),
         DataType::Boolean => a.as_any().downcast_ref::<BooleanArray>().unwrap().value(row).to_string(),
+        // A junction list, rendered as the TSV's Python tuple text.
+        DataType::List(_) => {
+            let item = a.as_any().downcast_ref::<ListArray>().unwrap().value(row);
+            let ints = item.as_any().downcast_ref::<Int64Array>().expect("a list<int64> column");
+            format_junction_tuple(&ints.values()[..])
+        }
         other => panic!("unexpected type {other:?}"),
     }
 }
@@ -591,7 +611,7 @@ mod tests {
             ("target_start", "500"), ("target_end", "600"),
             ("aln_identity", "0.99"), ("query_aln_cov", "1.0"),
             ("as_score", "90"), ("ms_score", "100"), ("query_junctions", "(10, 20)"),
-            ("genomic_junctions", "((510, 520),)"), ("n_insertion_bases", "2"),
+            ("n_insertion_bases", "2"),
         ];
         let mapped_b = [
             ("target_name", "chr1"), ("strand", "+"), ("cs", ":50*at:49"),
@@ -599,7 +619,7 @@ mod tests {
             ("target_start", "500"), ("target_end", "600"),
             ("aln_identity", "0.98"), ("query_aln_cov", "1.0"),
             ("as_score", "88"), ("ms_score", "99"), ("query_junctions", "(10, 30)"),
-            ("genomic_junctions", "((510, 530),)"), ("n_insertion_bases", "4"),
+            ("n_insertion_bases", "4"),
         ];
         let unmapped = [
             ("target_name", "*"), ("strand", "*"), ("cs", ""),
@@ -607,7 +627,6 @@ mod tests {
             ("target_start", "0"), ("target_end", "0"),
             ("aln_identity", "NaN"), ("query_aln_cov", "0.0"),
             ("as_score", "0"), ("ms_score", "0"), ("query_junctions", "()"),
-            ("genomic_junctions", "()"),
         ];
         let (batch, tsv) = write_and_read(&[
             (&mapped_a, &mapped_b),
@@ -616,10 +635,10 @@ mod tests {
         ]);
         let schema = build_schema();
         let n_side = COMPARE_SIDE_COLS.len();
-        // Which columns are escaped on the way into the TSV: both per-side blocks
-        // and the two trailing object lists. Not the keys or the labels.
+        // Which columns are escaped on the way into the TSV: both per-side blocks.
+        // Not the keys, the labels, or the comparison block.
         let n_cols = 4 + 2 * n_side + COMPARE_DIFF_COLS.len();
-        let escaped = |c: usize| (4..4 + 2 * n_side).contains(&c) || c >= n_cols - 2;
+        let escaped = |c: usize| (4..4 + 2 * n_side).contains(&c);
 
         for (r, tsv_row) in tsv.iter().enumerate() {
             assert_eq!(tsv_row.len(), crate::columns::N_COMPARE_COLS);
@@ -641,7 +660,7 @@ mod tests {
         let unmapped = [
             ("target_name", "*"), ("strand", "*"), ("cs", ""),
             ("aln_identity", "NaN"), ("query_aln_cov", "0.0"),
-            ("query_junctions", "()"), ("genomic_junctions", "()"), ("as_score", "0"),
+            ("query_junctions", "()"), ("as_score", "0"),
         ];
         let (batch, _) = write_and_read(&[(&unmapped, &unmapped)]);
         let idx = |name: &str| {
@@ -661,11 +680,9 @@ mod tests {
             batch.column(idx("target_name_A")).as_any().downcast_ref::<StringArray>().unwrap().value(0),
             "*", "'*' is the mapping indicator and must survive"
         );
-        assert!(!is_null("query_junctions_A"));
-        assert_eq!(
-            batch.column(idx("query_junctions_A")).as_any().downcast_ref::<StringArray>().unwrap().value(0),
-            "()", "an empty junction set is a value, not a null"
-        );
+        assert!(!is_null("query_junctions_only_A"));
+        let only_a = batch.column(idx("query_junctions_only_A")).as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(only_a.value(0).len(), 0, "an empty junction set is an empty list, not a null");
         assert!(!is_null("query_aln_cov_A"), "0.0 coverage is a real zero");
         assert_eq!(
             batch.column(idx("query_aln_cov_A")).as_any().downcast_ref::<Float64Array>().unwrap().value(0),

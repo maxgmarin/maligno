@@ -13,8 +13,9 @@
 //! - [`AlignmentMetrics`] — the 10 values per side that the comparison math needs,
 //!   parsed once. No lifetime, `Copy`; this is what [`AlignmentDiff::compute`] is
 //!   tested against.
-//! - [`AlignmentRow`] — one side's 35 columns exactly as read (`&str`), plus the
-//!   parsed view. The raw strings are what the TSV writer emits.
+//! - [`AlignmentRow`] — one side's 33 columns exactly as read (`&str`), plus the
+//!   parsed view and its `query_junctions` string. The raw strings are what the
+//!   TSV writer emits; `query_junctions` feeds only the junction-set comparison.
 //! - [`AlignmentDiff`] — the computed A-vs-B block, owned.
 //!
 //! **The per-side columns are transported as `&str`, not re-rendered from parsed
@@ -45,7 +46,6 @@ use crate::junction::{
 const N_SIDE_COLS: usize = COMPARE_SIDE_COLS.len();
 
 const I_STRAND: usize = index_of(&COMPARE_SIDE_COLS, STRAND);
-const I_JUNCTIONS: usize = index_of(&COMPARE_SIDE_COLS, QUERY_JUNCTIONS);
 
 // ── Ratio helpers ────────────────────────────────────────────────────────────
 
@@ -84,8 +84,11 @@ pub(crate) struct AlignmentMetrics {
 
 /// One side of the comparison: the raw transport columns plus the parsed view.
 pub(crate) struct AlignmentRow<'r> {
-    /// The 35 per-side columns in `COMPARE_SIDE_COLS` order, exactly as read.
+    /// The 33 per-side columns in `COMPARE_SIDE_COLS` order, exactly as read.
     raw: [&'r str; N_SIDE_COLS],
+    /// The readinfo `query_junctions` string. Not an output column: only the
+    /// junction-set comparison reads it.
+    junctions: &'r str,
     pub(crate) metrics: AlignmentMetrics,
 }
 
@@ -110,10 +113,10 @@ impl<'r> AlignmentRow<'r> {
             n_sc_start: get(N_SOFTCLIP_BASES_START.name).parse().unwrap_or(0),
             n_sc_end: get(N_SOFTCLIP_BASES_END.name).parse().unwrap_or(0),
         };
-        Self { raw, metrics }
+        Self { raw, junctions: get(QUERY_JUNCTIONS.name), metrics }
     }
 
-    /// The 35 per-side columns in `COMPARE_SIDE_COLS` order, exactly as read.
+    /// The 33 per-side columns in `COMPARE_SIDE_COLS` order, exactly as read.
     /// The Parquet writer walks this in step with the column list.
     pub(crate) fn raw(&self) -> &[&'r str; N_SIDE_COLS] {
         &self.raw
@@ -123,7 +126,7 @@ impl<'r> AlignmentRow<'r> {
         self.raw[I_STRAND]
     }
     fn junctions(&self) -> &'r str {
-        self.raw[I_JUNCTIONS]
+        self.junctions
     }
 }
 
@@ -153,8 +156,8 @@ pub(crate) struct AlignmentDiff {
     pub(crate) n_unmatched_junctions: u64,
     pub(crate) n_junctions_only_a: u64,
     pub(crate) n_junctions_only_b: u64,
-    pub(crate) junctions_only_a: String,
-    pub(crate) junctions_only_b: String,
+    pub(crate) junctions_only_a: Vec<i64>,
+    pub(crate) junctions_only_b: Vec<i64>,
 }
 
 impl AlignmentDiff {
@@ -165,7 +168,7 @@ impl AlignmentDiff {
         let juncs_a = parse_junction_str(a.junctions());
         let juncs_b = parse_junction_str(b.junctions());
         let (n_matched, n_only_a, n_only_b) = junction_set_stats(&juncs_a, &juncs_b);
-        let (j_only_a_vec, j_only_b_vec) = junction_set_diffs(&juncs_a, &juncs_b);
+        let (junctions_only_a, junctions_only_b) = junction_set_diffs(&juncs_a, &juncs_b);
 
         Self {
             strand_match: a.strand() == b.strand(),
@@ -185,8 +188,8 @@ impl AlignmentDiff {
             n_unmatched_junctions: n_only_a + n_only_b,
             n_junctions_only_a: n_only_a,
             n_junctions_only_b: n_only_b,
-            junctions_only_a: format_junction_tuple(&j_only_a_vec),
-            junctions_only_b: format_junction_tuple(&j_only_b_vec),
+            junctions_only_a,
+            junctions_only_b,
         }
     }
 }
@@ -204,7 +207,7 @@ pub(crate) enum DiffValue<'a> {
     U64(u64),
     /// `NaN` here means "undefined"; the Parquet writer stores it as a null.
     F64(f64),
-    Str(&'a str),
+    I64List(&'a [i64]),
 }
 
 impl AlignmentDiff {
@@ -234,8 +237,8 @@ impl AlignmentDiff {
             U64(self.n_junctions_only_a),
             U64(self.n_junctions_only_b),
             // Object lists last.
-            Str(&self.junctions_only_a),
-            Str(&self.junctions_only_b),
+            I64List(&self.junctions_only_a),
+            I64List(&self.junctions_only_b),
         ]
     }
 }
@@ -272,8 +275,8 @@ impl<'r> ComparisonRow<'r> {
     /// Write the row. Field order here is checked against the header by
     /// `header_and_row_field_counts_agree`.
     ///
-    /// Escaping: the 70 per-side fields and
-    /// the 2 object-list fields are escaped; `query_name` and the two labels are
+    /// Escaping: the 66 per-side fields are escaped (the 2 object lists are
+    /// tuples of integers, which need none); `query_name` and the two labels are
     /// **not** (labels are validated by `validate_set_label` instead). Note the
     /// per-side values were already escaped once when the readinfo row was written,
     /// so this is a second pass over them — `escape_tsv_field` is not idempotent,
@@ -327,8 +330,8 @@ impl<'r> ComparisonRow<'r> {
         write!(
             out,
             "\t{}\t{}",
-            escape_tsv_field(&d.junctions_only_a),
-            escape_tsv_field(&d.junctions_only_b),
+            format_junction_tuple(&d.junctions_only_a),
+            format_junction_tuple(&d.junctions_only_b),
         )?;
         writeln!(out)
     }
@@ -375,7 +378,7 @@ mod tests {
         AlignmentDiff::compute(&side(a), &side(b))
     }
 
-    /// Render one full row and split it into its 93 fields.
+    /// Render one full row and split it into its 89 fields.
     fn render(a: &[(&str, &'static str)], b: &[(&str, &'static str)]) -> Vec<String> {
         let mut buf: Vec<u8> = Vec::new();
         ComparisonRow::build("read1", 100, "SetA", "SetB", |c| lookup(a, c), |c| lookup(b, c))
@@ -394,7 +397,7 @@ mod tests {
         s.trim_end_matches('\n').split('\t').map(String::from).collect()
     }
 
-    /// Index of an output column in the 93-column header.
+    /// Index of an output column in the 89-column header.
     fn col(name: &str) -> usize {
         header_fields()
             .iter()
@@ -408,7 +411,7 @@ mod tests {
     fn header_and_row_field_counts_agree() {
         let h = header_fields();
         let r = render(&[], &[]);
-        assert_eq!(h.len(), 93, "header should have 93 columns");
+        assert_eq!(h.len(), 89, "header should have 89 columns");
         assert_eq!(
             r.len(),
             h.len(),
@@ -418,7 +421,7 @@ mod tests {
         );
         assert_eq!(
             4 + 2 * COMPARE_SIDE_COLS.len() + COMPARE_DIFF_COLS.len(),
-            93
+            89
         );
     }
 
@@ -427,11 +430,14 @@ mod tests {
         let h = header_fields();
         assert_eq!(&h[..4], &["query_name", "query_len", "label_A", "label_B"]);
         assert_eq!(h[4], "target_name_A");
-        assert_eq!(h[38], "genomic_junctions_A");
-        assert_eq!(h[39], "target_name_B");
-        assert_eq!(h[73], "genomic_junctions_B");
-        assert_eq!(h[74], "strand_match");
-        assert_eq!(h[92], "query_junctions_only_B");
+        assert_eq!(h[36], "n_intron_bases_A");
+        assert_eq!(h[37], "target_name_B");
+        assert_eq!(h[69], "n_intron_bases_B");
+        assert_eq!(h[70], "strand_match");
+        assert_eq!(h[88], "query_junctions_only_B");
+        for gone in ["query_junctions_A", "query_junctions_B", "genomic_junctions_A", "genomic_junctions_B"] {
+            assert!(!h.iter().any(|c| c == gone), "{gone} is not a comparison column");
+        }
         for side in ["A", "B"] {
             // The representative's tp:A, then the alignment-type counts.
             let m = col(&format!("mapq_{side}"));
@@ -464,7 +470,7 @@ mod tests {
         let a = [("cs", "a\tb")];
         let r = render(&a, &[]);
         assert_eq!(r[col("cs_A")], "a\\tb");
-        assert_eq!(r.len(), 93, "an embedded tab must not add a field");
+        assert_eq!(r.len(), 89, "an embedded tab must not add a field");
     }
 
     #[test]
@@ -629,7 +635,10 @@ mod tests {
             d.n_unmatched_junctions,
             d.n_junctions_only_a + d.n_junctions_only_b
         );
-        assert_eq!(d.junctions_only_a, "(10,)");
-        assert_eq!(d.junctions_only_b, "(40,)");
+        assert_eq!(d.junctions_only_a, [10]);
+        assert_eq!(d.junctions_only_b, [40]);
+        let r = render(&a, &b);
+        assert_eq!(r[col("query_junctions_only_A")], "(10,)");
+        assert_eq!(r[col("query_junctions_only_B")], "(40,)");
     }
 }

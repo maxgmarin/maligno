@@ -39,12 +39,13 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 
 use crate::columns::{
-    CLASSIFICATION_COLS, CLASSIFY_SIDE_COLS, LABEL_A, LABEL_B, QUERY_NAME, SIDE_A, SIDE_B, STRAND,
+    Col, CLASSIFICATION_COLS, CLASSIFY_DIFF_COLS, CLASSIFY_SIDE_COLS, LABEL_A, LABEL_B, QUERY_NAME, SIDE_A, SIDE_B, STRAND,
     SUMMARY_HEADER, TARGET_NAME, TARGET_END, TARGET_START,
 };
 use crate::compare_summary::{
-    classify, labels_from_row, require_ab_schema, require_col, wanted_columns, MapStatus,
-    ReadClass, RefClass, SideIndex,
+    classify, labels_from_row, query_junctions_identical_from_counts, require_ab_schema,
+    require_col, resolve_junction_count_cols, wanted_columns, MapStatus, ReadClass, RefClass,
+    SideIndex,
 };
 use crate::interval_merge::{merge_and_count, Ivl, Locus};
 use crate::io_utils::open_output;
@@ -451,7 +452,8 @@ pub fn run(args: &FindAlnDiffArgs) -> Result<()> {
     let identical_out = path(format!("{}.{identical_stem}_reads.tsv{ext}", args.prefix));
 
     // Read only the columns this command needs.
-    let wanted = wanted_columns(&[QUERY_NAME, LABEL_A, LABEL_B], &CLASSIFY_SIDE_COLS);
+    let keys: Vec<Col> = [QUERY_NAME, LABEL_A, LABEL_B].into_iter().chain(CLASSIFY_DIFF_COLS).collect();
+    let wanted = wanted_columns(&keys, &CLASSIFY_SIDE_COLS);
     let wanted_refs: Vec<&str> = wanted.iter().map(String::as_str).collect();
     let mut source = open_table(&args.input, InputFormat::Parquet, Some(&wanted_refs))?;
 
@@ -465,6 +467,7 @@ pub fn run(args: &FindAlnDiffArgs) -> Result<()> {
     let read_name_idx = require_col(&col_index, QUERY_NAME.name)?;
     let idx_a = SideIndex::resolve(&col_index, &CLASSIFY_SIDE_COLS, SIDE_A)?;
     let idx_b = SideIndex::resolve(&col_index, &CLASSIFY_SIDE_COLS, SIDE_B)?;
+    let (idx_only_a, idx_only_b) = resolve_junction_count_cols(&col_index)?;
 
     // Labels come from the first row's `label_A` / `label_B`.
     let mut label_a = "A".to_string();
@@ -486,7 +489,10 @@ pub fn run(args: &FindAlnDiffArgs) -> Result<()> {
         }
         let get_a = |c: &str| idx_a.get(&fields, c);
         let get_b = |c: &str| idx_b.get(&fields, c);
-        let base = classify(&get_a, &get_b);
+        let cell = |i: usize| fields.get(i).copied().unwrap_or("");
+        let junctions_identical =
+            query_junctions_identical_from_counts(cell(idx_only_a), cell(idx_only_b));
+        let base = classify(&get_a, &get_b, junctions_identical);
         let read_name = fields.get(read_name_idx).copied().unwrap_or("");
         acc.observe_row(read_name, get_a, get_b, &base)?;
     }

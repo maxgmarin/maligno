@@ -3,17 +3,12 @@
 //! (A/B), paired correctly in query and genomic coordinate space, and report
 //! which junctions are unsupported by the other side.
 //!
-//! **Why this re-derives junctions from each side's `cs` tag instead of
-//! trusting the already-stored `query_junctions`/`genomic_junctions` columns**: in
-//! `record.rs`'s `AlnInfo::from_paf`, a `-`-strand alignment's `query_junctions` is
-//! flipped and sorted into ascending query order, but `genomic_junctions`
-//! (built from the same cs-walk data) is never reordered to match. Every
-//! individual value in both stored columns is correct — only the positional
-//! correspondence between the two lists breaks for `-`-strand alignments.
-//! Every other consumer treats each column as an independent, order-insensitive
-//! set. This command needs the pairing, so it reconstructs both lists itself,
-//! from `cs`, with a single stable sort permutation applied to the query and
-//! genomic vectors together.
+//! **Why this re-derives junctions from each side's `cs` tag**: the comparison
+//! table carries no per-side junction lists, and this command needs each
+//! junction's query position *paired* with its reference coordinates. For a
+//! `-`-strand alignment the query positions run opposite to the reference, so
+//! it rebuilds both lists from `cs` and applies a single stable sort
+//! permutation to the query and genomic vectors together.
 //!
 //! **Read selection is in query space**: a read counts as differing based on
 //! its query-space junction sets (`n_query_junctions_only_A`/`n_query_junctions_only_B`),

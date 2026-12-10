@@ -14,8 +14,11 @@
 //! `classify` reads per-side values by **unsuffixed** readinfo column name through
 //! two accessor closures, resolving them via a name→index map, so it is insensitive
 //! to column order. The columns it needs are `CLASSIFY_SIDE_COLS`: `target_name`,
-//! `strand`, `cs`, `query_start`, `query_end`, `target_start`, `target_end`,
-//! `query_junctions`.
+//! `strand`, `cs`, `query_start`, `query_end`, `target_start`, `target_end`.
+//! Query-space junction-set identity is passed in by the caller: `compare` takes
+//! it from the row's computed junction-set comparison, and the toolkit commands
+//! from the table's `n_query_junctions_only_A/B` columns
+//! ([`query_junctions_identical_from_counts`]).
 //!
 //! cs-tag equality is **motif-blind**: intron donor/acceptor letters are blanked
 //! out (via `cs_strip_splice_motifs`) before comparing, so an intron with the same
@@ -45,7 +48,8 @@ use std::io::Write;
 use anyhow::{bail, Context, Result};
 
 use crate::columns::{
-    sided, Col, CLASSIFY_SIDE_COLS, CS, QUERY_JUNCTIONS, LABEL_A, LABEL_B,
+    sided, Col, CLASSIFY_DIFF_COLS, CLASSIFY_SIDE_COLS, CS, LABEL_A, LABEL_B,
+    N_QUERY_JUNCTIONS_ONLY_A, N_QUERY_JUNCTIONS_ONLY_B,
     QUERY_END, QUERY_IDENTICAL_REVCOMP, QUERY_IDENTICAL_SAME_STRAND, QUERY_JUNCTIONS_IDENTICAL,
     QUERY_START, REF_DIFF_POSITION_DIFF_ALN, REF_DIFF_POSITION_SAME_ALN,
     REF_SAME_POSITION_DIFF_ALN, REF_SAME_POSITION_SAME_ALN,
@@ -53,7 +57,6 @@ use crate::columns::{
 };
 use crate::cs_parser::{cs_revcomp, cs_strip_splice_motifs};
 use crate::io_utils::open_output;
-use crate::junction::{junction_set_stats, parse_junction_str};
 use crate::table_input::{open_table, InputFormat};
 
 /// Whether each side's representative alignment is mapped.
@@ -114,8 +117,12 @@ fn is_mapped(target_chr: &str) -> bool {
 }
 
 /// Classify one matched read from the two per-side column accessors. Pure and
-/// mode-independent — the single source of truth for both call sites.
-pub(crate) fn classify<'a, FA, FB>(get_a: &FA, get_b: &FB) -> ReadClass
+/// mode-independent — the single source of truth for every call site.
+///
+/// `query_junctions_identical`: whether the two sides' query-space junction sets
+/// are equal (no junction only in A or only in B). Recorded only when both
+/// sides are mapped.
+pub(crate) fn classify<'a, FA, FB>(get_a: &FA, get_b: &FB, query_junctions_identical: bool) -> ReadClass
 where
     FA: Fn(&str) -> &'a str,
     FB: Fn(&str) -> &'a str,
@@ -133,7 +140,7 @@ where
     let mut query_identical = false;
     let mut query_identical_rc = false;
     let mut ref_class = None;
-    let mut query_junctions_identical = None;
+    let mut junctions_identical = None;
 
     if mapped_a && mapped_b {
         // Compare cs tags with intron donor/acceptor motif letters blanked out
@@ -179,12 +186,9 @@ where
         });
 
         // Query-space splice-junction *set* identity — strand-agnostic (query
-        // junctions are stored in plus-strand read coordinates), so no span
-        // gate and no reverse-complement handling are needed here.
-        let ja = parse_junction_str(get_a(QUERY_JUNCTIONS.name));
-        let jb = parse_junction_str(get_b(QUERY_JUNCTIONS.name));
-        let (_, only_a, only_b) = junction_set_stats(&ja, &jb);
-        query_junctions_identical = Some(only_a == 0 && only_b == 0);
+        // junctions are in plus-strand read coordinates), so no span gate and
+        // no reverse-complement handling are needed here.
+        junctions_identical = Some(query_junctions_identical);
     } else if map_status == MapStatus::NeitherMapped {
         // Both aligners agreeing a read doesn't map at all is itself a form
         // of agreement — count it as query_identical (same-strand branch, not
@@ -197,9 +201,24 @@ where
         map_status,
         query_identical,
         query_identical_rc,
-        query_junctions_identical,
+        query_junctions_identical: junctions_identical,
         ref_class,
     }
+}
+
+/// `query_junctions_identical` from a comparison table's
+/// `n_query_junctions_only_A` / `_B` cells: true when both are 0.
+pub(crate) fn query_junctions_identical_from_counts(only_a: &str, only_b: &str) -> bool {
+    only_a.parse::<u64>() == Ok(0) && only_b.parse::<u64>() == Ok(0)
+}
+
+/// The column indices of [`CLASSIFY_DIFF_COLS`] in a comparison table:
+/// `(n_query_junctions_only_A, n_query_junctions_only_B)`.
+pub(crate) fn resolve_junction_count_cols(col_index: &HashMap<&str, usize>) -> Result<(usize, usize)> {
+    Ok((
+        require_col(col_index, N_QUERY_JUNCTIONS_ONLY_A.name)?,
+        require_col(col_index, N_QUERY_JUNCTIONS_ONLY_B.name)?,
+    ))
 }
 
 /// Streaming accumulator of comparison summary statistics (all O(1) counters).
@@ -454,9 +473,10 @@ pub(crate) fn labels_from_row(col_index: &HashMap<&str, usize>, fields: &[&str])
 
 pub fn run(args: &CompareSummaryArgs) -> Result<()> {
     // For a Parquet input, project down to just the 18 columns this command
-    // reads (of the comparison table's 93) — Parquet skips decoding the rest,
+    // reads (of the comparison table's 89) — Parquet skips decoding the rest,
     // which is where its per-column storage actually pays off.
-    let wanted = wanted_columns(&[LABEL_A, LABEL_B], &CLASSIFY_SIDE_COLS);
+    let keys: Vec<Col> = [LABEL_A, LABEL_B].into_iter().chain(CLASSIFY_DIFF_COLS).collect();
+    let wanted = wanted_columns(&keys, &CLASSIFY_SIDE_COLS);
     let wanted_refs: Vec<&str> = wanted.iter().map(String::as_str).collect();
     let mut source = open_table(&args.input, args.input_format, Some(&wanted_refs))?;
 
@@ -474,6 +494,7 @@ pub fn run(args: &CompareSummaryArgs) -> Result<()> {
     // The unsuffixed columns `classify` reads, resolved per side up front.
     let idx_a = SideIndex::resolve(&col_index, &CLASSIFY_SIDE_COLS, SIDE_A)?;
     let idx_b = SideIndex::resolve(&col_index, &CLASSIFY_SIDE_COLS, SIDE_B)?;
+    let (idx_only_a, idx_only_b) = resolve_junction_count_cols(&col_index)?;
 
     // The human-readable labels live in each row's `label_A` / `label_B`, so they
     // are picked up from the first data row and used for reporting only.
@@ -490,7 +511,10 @@ pub fn run(args: &CompareSummaryArgs) -> Result<()> {
         }
         let get_a = |c: &str| idx_a.get(&fields, c);
         let get_b = |c: &str| idx_b.get(&fields, c);
-        summary.observe(&classify(&get_a, &get_b));
+        let cell = |i: usize| fields.get(i).copied().unwrap_or("");
+        let junctions_identical =
+            query_junctions_identical_from_counts(cell(idx_only_a), cell(idx_only_b));
+        summary.observe(&classify(&get_a, &get_b, junctions_identical));
     }
 
     if let Some(path) = &args.output {
@@ -627,59 +651,37 @@ mod tests {
         v
     }
 
-    #[test]
-    fn query_junctions_identical_empty_equals_empty() {
-        let a = mapped_with(&[("query_junctions", "()")]);
-        let b = mapped_with(&[("query_junctions", "()")]);
-        let class = classify(&getter(Box::leak(a.into_boxed_slice())), &getter(Box::leak(b.into_boxed_slice())));
-        assert_eq!(class.query_junctions_identical, Some(true));
+    fn classify_both_mapped(query_junctions_identical: bool) -> ReadClass {
+        let a = mapped_with(&[]);
+        let b = mapped_with(&[]);
+        classify(
+            &getter(Box::leak(a.into_boxed_slice())),
+            &getter(Box::leak(b.into_boxed_slice())),
+            query_junctions_identical,
+        )
     }
 
     #[test]
-    fn query_junctions_identical_same_set() {
-        let a = mapped_with(&[("query_junctions", "(10, 20)")]);
-        let b = mapped_with(&[("query_junctions", "(10, 20)")]);
-        let class = classify(&getter(Box::leak(a.into_boxed_slice())), &getter(Box::leak(b.into_boxed_slice())));
-        assert_eq!(class.query_junctions_identical, Some(true));
+    fn query_junction_identity_passes_through_when_both_mapped() {
+        assert_eq!(classify_both_mapped(true).query_junctions_identical, Some(true));
+        assert_eq!(classify_both_mapped(false).query_junctions_identical, Some(false));
     }
 
     #[test]
-    fn query_junctions_identical_ignores_order() {
-        let a = mapped_with(&[("query_junctions", "(10, 20)")]);
-        let b = mapped_with(&[("query_junctions", "(20, 10)")]);
-        let class = classify(&getter(Box::leak(a.into_boxed_slice())), &getter(Box::leak(b.into_boxed_slice())));
-        assert_eq!(class.query_junctions_identical, Some(true));
-    }
-
-    #[test]
-    fn query_junctions_identical_disjoint_is_different() {
-        let a = mapped_with(&[("query_junctions", "(10,)")]);
-        let b = mapped_with(&[("query_junctions", "(20,)")]);
-        let class = classify(&getter(Box::leak(a.into_boxed_slice())), &getter(Box::leak(b.into_boxed_slice())));
-        assert_eq!(class.query_junctions_identical, Some(false));
-    }
-
-    #[test]
-    fn query_junctions_identical_one_side_empty_is_different() {
-        let a = mapped_with(&[("query_junctions", "(10,)")]);
-        let b = mapped_with(&[("query_junctions", "()")]);
-        let class = classify(&getter(Box::leak(a.into_boxed_slice())), &getter(Box::leak(b.into_boxed_slice())));
-        assert_eq!(class.query_junctions_identical, Some(false));
-    }
-
-    #[test]
-    fn query_junctions_identical_subset_is_different() {
-        let a = mapped_with(&[("query_junctions", "(10, 20)")]);
-        let b = mapped_with(&[("query_junctions", "(10,)")]);
-        let class = classify(&getter(Box::leak(a.into_boxed_slice())), &getter(Box::leak(b.into_boxed_slice())));
-        assert_eq!(class.query_junctions_identical, Some(false));
+    fn query_junction_identity_from_counts_needs_both_zero() {
+        assert!(query_junctions_identical_from_counts("0", "0"));
+        assert!(!query_junctions_identical_from_counts("1", "0"));
+        assert!(!query_junctions_identical_from_counts("0", "2"));
+        // A missing or unparseable count never reads as identical.
+        assert!(!query_junctions_identical_from_counts("", "0"));
+        assert!(!query_junctions_identical_from_counts("0", "x"));
     }
 
     #[test]
     fn query_junction_identity_is_none_unless_both_mapped() {
         let a = mapped_with(&[]);
         let unmapped: Vec<(&str, &str)> = vec![("target_name", "*")];
-        let class = classify(&getter(Box::leak(a.into_boxed_slice())), &getter(Box::leak(unmapped.into_boxed_slice())));
+        let class = classify(&getter(Box::leak(a.into_boxed_slice())), &getter(Box::leak(unmapped.into_boxed_slice())), true);
         assert_eq!(class.query_junctions_identical, None);
     }
 
@@ -691,6 +693,7 @@ mod tests {
         let class = classify(
             &getter(Box::leak(unmapped_a.into_boxed_slice())),
             &getter(Box::leak(unmapped_b.into_boxed_slice())),
+            true,
         );
         assert_eq!(class.map_status, MapStatus::NeitherMapped);
         assert!(class.query_identical);
@@ -710,6 +713,7 @@ mod tests {
         let class = classify(
             &getter(Box::leak(mapped.into_boxed_slice())),
             &getter(Box::leak(unmapped.into_boxed_slice())),
+            true,
         );
         assert_eq!(class.map_status, MapStatus::OnlyAMapped);
         assert!(!class.query_identical);

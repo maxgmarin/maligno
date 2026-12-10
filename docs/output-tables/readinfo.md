@@ -24,8 +24,10 @@ strands, scores, identity, coverage, junctions, `cs`, coordinates, event counts,
 `tp_tag`), and has the same name as in [alninfo.md](alninfo.md). Only the four
 `n_alns*` columns are computed over the read's whole group of alignments.
 
-37 columns: `query_name`, `query_len`, then exactly the 35 columns of the
-[comparison table](compare.md)'s per-side block, in the same order.
+36 columns: `query_name`, `query_len`, the 33 columns of the
+[comparison table](compare.md)'s per-side block in the same order, then
+`query_junctions` (the full junction list, which the comparison table doesn't
+carry).
 
 | # | Column | Description |
 |---|---|---|
@@ -65,7 +67,6 @@ strands, scores, identity, coverage, junctions, `cs`, coordinates, event counts,
 | 34 | `n_intron_events` | Representative alignment's intron (`~`) op count, i.e. its number of junctions |
 | 35 | `n_intron_bases` | Representative alignment's total intron bases |
 | 36 | `query_junctions` | Representative alignment's query-coordinate splice junctions (Python tuple string) |
-| 37 | `genomic_junctions` | Representative alignment's splice junctions in absolute reference coordinates (Python tuple-of-tuples string; chrom is the sibling `target_name` column) |
 
 **Notes**
 - `query_start`/`query_end` + `target_start`/`target_end` + `target_name` +

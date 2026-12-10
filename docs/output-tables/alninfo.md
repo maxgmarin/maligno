@@ -14,9 +14,9 @@ still produces a full row, with alignment-derived fields zeroed/`NaN`.
 The per-alignment columns use the same names as in [readinfo.md](readinfo.md),
 which describes each read by its representative alignment.
 
-36 columns: the 12 standard PAF fields in PAF order, then the remaining
+35 columns: the 12 standard PAF fields in PAF order, then the remaining
 columns in the same order as the per-side block of the
-[comparison table](compare.md).
+[comparison table](compare.md), then `query_junctions`.
 
 | # | Column | Description |
 |---|---|---|
@@ -55,11 +55,12 @@ columns in the same order as the per-side block of the
 | 33 | `n_intron_events` | Number of intron/splice (`~`) ops in `cs`, i.e. the number of junctions |
 | 34 | `n_intron_bases` | Total intron bases |
 | 35 | `query_junctions` | Query-coordinate splice-junction positions, plus-strand-adjusted, sorted ascending. Python tuple string, e.g. `(108, 359)`; `()` if none |
-| 36 | `genomic_junctions` | Splice junctions in absolute reference coordinates, 0-based half-open. Python tuple-of-tuples string, e.g. `((100, 250), (400, 800))`; `()` if none. Chromosome is **not** embedded — it's the sibling `target_name` column |
 
 **Notes**
-- `query_junctions` / `genomic_junctions` use a Python tuple-of-tuples format —
-  parse with `ast.literal_eval` in Python.
+- `query_junctions` uses a Python tuple format — parse with `ast.literal_eval`
+  in Python. Reference-coordinate junctions are not stored; they are rebuilt
+  from `cs` + `target_start` (see
+  [REFERENCE.md](../REFERENCE.md#junction-comparison)).
 - `aln_identity` is `NaN`, not `0`, when undefined (unmapped);
   `query_aln_cov` is `NaN` only when `query_len` is `0`.
 - Any two of `strand`, `query_transcript_strand` and `genomic_intron_strand`

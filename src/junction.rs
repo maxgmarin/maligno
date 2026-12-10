@@ -149,8 +149,8 @@ pub fn genomic_junction_set_diffs(
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// String formatters — Python-tuple style, matching the per-side
-// `query_junctions` / `genomic_junctions` column format produced by record.rs.
+// String formatters — Python-tuple style, matching the `query_junctions`
+// column format produced by record.rs.
 // ───────────────────────────────────────────────────────────────────────────
 
 /// Render `&[i64]` as a Python tuple-of-ints string:
@@ -178,8 +178,7 @@ pub fn format_junction_tuple(juncs: &[i64]) -> String {
 }
 
 /// Render `&[GenomicJunction]` as a Python tuple of `(start, end)` pairs — the
-/// same format as the `genomic_junctions` columns of alninfo, readinfo and the
-/// comparison table (see `record.rs`):
+/// format of `genomic-junction-compare`'s `genomic_junctions_A/B` columns:
 /// ```text
 ///   []                                  → "()"
 ///   [("chr22", 100, 250, '+')]          → "((100, 250),)"
@@ -420,7 +419,7 @@ mod tests {
 
     #[test]
     fn format_genomic_single_has_trailing_comma() {
-        // Contig and strand are dropped: the pairs format of the genomic_junctions columns.
+        // Contig and strand are dropped: the pairs format of genomic-junction-compare's columns.
         let v = vec![("chr22".to_string(), 100, 250, '+')];
         assert_eq!(format_genomic_junction_tuple(&v), "((100, 250),)");
     }

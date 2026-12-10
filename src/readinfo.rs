@@ -39,7 +39,6 @@ const COL_JUNCTIONS: usize = index_of(&ALNINFO_COLS, QUERY_JUNCTIONS);
 const COL_ALN_IDENTITY: usize = index_of(&ALNINFO_COLS, ALN_IDENTITY);
 const COL_QUERY_ALN_LEN: usize = index_of(&ALNINFO_COLS, QUERY_ALN_LEN);
 const COL_QUERY_ALN_COV: usize = index_of(&ALNINFO_COLS, QUERY_ALN_COV);
-const COL_GENOMIC_JUNCTIONS: usize = index_of(&ALNINFO_COLS, GENOMIC_JUNCTIONS);
 const COL_TP_TAG: usize = index_of(&ALNINFO_COLS, TP_TAG);
 
 /// The readinfo header line (no trailing newline), from `READINFO_COLS`.
@@ -87,8 +86,6 @@ pub struct ReadInfoRow {
     pub n_sc_end: u64,
     pub n_sc_events: u64,
     pub cs: String,
-    /// Best alignment's genomic_junctions string (Python tuple-of-tuples form).
-    pub genomic_junctions: String,
     /// Best alignment's query_start / query_end (0-based half-open, BED-style, on the read).
     pub query_start: u64,
     pub query_end: u64,
@@ -155,7 +152,7 @@ impl AlnRow {
 
 pub(crate) fn parse_aln_row(line: &str) -> Option<AlnRow> {
     let fields: Vec<String> = line.split('\t').map(str::to_owned).collect();
-    if fields.len() <= COL_GENOMIC_JUNCTIONS {
+    if fields.len() < ALNINFO_COLS.len() {
         return None;
     }
     let ms: i64 = fields[COL_MS].parse().unwrap_or(0);
@@ -224,7 +221,6 @@ pub(crate) fn collapse_group(rows: &mut [AlnRow]) -> ReadInfoRow {
     let n_sc_events: u64 = bf[COL_N_SC_EVENTS].parse().unwrap_or(0);
     let junctions = bf[COL_JUNCTIONS].clone();
     let cs = bf[COL_CS].clone();
-    let genomic_junctions = bf[COL_GENOMIC_JUNCTIONS].clone();
     let tp_tag: char = bf.get(COL_TP_TAG).and_then(|s| s.chars().next()).unwrap_or('*');
     let aln_score: i64 = best.aln_score;
     let ms: i64 = best.ms;
@@ -308,7 +304,6 @@ pub(crate) fn collapse_group(rows: &mut [AlnRow]) -> ReadInfoRow {
         n_splice_events.to_string(),
         n_splice_bases.to_string(),
         junctions.clone(),
-        genomic_junctions.clone(),
     ];
 
     ReadInfoRow {
@@ -341,7 +336,6 @@ pub(crate) fn collapse_group(rows: &mut [AlnRow]) -> ReadInfoRow {
         n_sc_end,
         n_sc_events,
         cs,
-        genomic_junctions,
         query_start,
         query_end,
         target_start,
@@ -490,7 +484,6 @@ mod tests {
         f[COL_MQ] = mapq.to_string();
         f[COL_CS] = String::new();
         f[COL_JUNCTIONS] = "()".into();
-        f[COL_GENOMIC_JUNCTIONS] = "()".into();
         f[COL_TP_TAG] = tp.into();
         parse_aln_row(&f.join("\t")).expect("valid alninfo row")
     }
@@ -510,7 +503,7 @@ mod tests {
     fn header_has_tp_tag_after_mapq_and_matches_the_row_width() {
         let header = readinfo_header();
         let cols: Vec<&str> = header.split('\t').collect();
-        assert_eq!(cols.len(), 37);
+        assert_eq!(cols.len(), 36);
         assert_eq!(
             &cols[8..14],
             &["mapq", "tp_tag", "n_alns", "n_alns_primsupp", "n_alns_secondary", "n_alns_tied_top_score"]
@@ -616,7 +609,7 @@ mod tests {
     fn raw_fields_follow_the_readinfo_columns() {
         // One alignment whose every field holds a distinct value, so a field
         // emitted in the wrong position cannot match by accident.
-        let vals: [(Col, &str); 36] = [
+        let vals: [(Col, &str); 35] = [
             (QUERY_NAME, "r9"), (QUERY_LEN, "101"), (QUERY_START, "2"), (QUERY_END, "99"),
             (STRAND, "-"), (TARGET_NAME, "chr9"), (TARGET_LEN, "5000"),
             (TARGET_START, "200"), (TARGET_END, "1300"), (N_RESIDUE_MATCHES, "90"),
@@ -628,7 +621,7 @@ mod tests {
             (N_DELETION_EVENTS, "17"), (N_DELETION_BASES, "18"),
             (N_SOFTCLIP_EVENTS, "2"), (N_SOFTCLIP_BASES_START, "21"), (N_SOFTCLIP_BASES_END, "22"),
             (N_INTRON_EVENTS, "19"), (N_INTRON_BASES, "20"),
-            (QUERY_JUNCTIONS, "(5, 6, 7)"), (GENOMIC_JUNCTIONS, "((300, 400),)"),
+            (QUERY_JUNCTIONS, "(5, 6, 7)"),
         ];
         let mut f = vec![String::new(); ALNINFO_COLS.len()];
         for (col, v) in vals {
@@ -636,7 +629,7 @@ mod tests {
         }
         let ri = collapse_group(&mut [parse_aln_row(&f.join("\t")).unwrap()]);
 
-        let expected: [(Col, &str); 35] = [
+        let expected: [(Col, &str); 34] = [
             (TARGET_NAME, "chr9"), (STRAND, "-"), (TARGET_START, "200"), (TARGET_END, "1300"),
             (QUERY_START, "2"), (QUERY_END, "99"),
             (MAPQ, "42"), (TP_TAG, "S"), (N_ALNS, "1"), (N_ALNS_PRIMSUPP, "0"), (N_ALNS_SECONDARY, "1"),
@@ -648,7 +641,7 @@ mod tests {
             (N_DELETION_EVENTS, "17"), (N_DELETION_BASES, "18"),
             (N_SOFTCLIP_EVENTS, "2"), (N_SOFTCLIP_BASES_START, "21"), (N_SOFTCLIP_BASES_END, "22"),
             (N_INTRON_EVENTS, "19"), (N_INTRON_BASES, "20"),
-            (QUERY_JUNCTIONS, "(5, 6, 7)"), (GENOMIC_JUNCTIONS, "((300, 400),)"),
+            (QUERY_JUNCTIONS, "(5, 6, 7)"),
         ];
         // Listed in readinfo order, so a reordered writer fails here.
         for (i, (col, _)) in expected.iter().enumerate() {
